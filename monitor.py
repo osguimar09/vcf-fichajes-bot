@@ -19,6 +19,7 @@ import tempfile
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -41,6 +42,23 @@ RSS_FEEDS = {
 
 INCLUDE_REPLIES = os.environ.get("INCLUDE_REPLIES", "false").lower() == "true"
 INCLUDE_RETWEETS = os.environ.get("INCLUDE_RETWEETS", "true").lower() == "true"
+
+MAX_IMAGES_PER_ITEM = 4
+MAX_INLINE_IMAGES_PER_EMAIL = 12
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+CARD_IMAGE_KEYS = (
+    "photo_image_full_size_original",
+    "summary_photo_image_original",
+    "thumbnail_image_original",
+    "player_image_original",
+    "photo_image_full_size_large",
+    "summary_photo_image_large",
+    "thumbnail_image_large",
+    "photo_image_full_size",
+    "summary_photo_image",
+    "thumbnail_image",
+)
 
 
 def load_state() -> dict:
@@ -81,7 +99,194 @@ def parse_twitter_date(created_at: str | None) -> datetime | None:
     return None
 
 
-def build_email_html(items: list[dict]) -> str:
+def _is_valid_image_url(url: str | None) -> bool:
+    if not url or not isinstance(url, str):
+        return False
+    url = url.strip()
+    if not (url.startswith("https://") or url.startswith("http://")):
+        return False
+    # Evitar enlaces acortados t.co que devuelven HTML en vez de imagen
+    if re.match(r"^https?://t\.co/", url, re.IGNORECASE):
+        return False
+    return True
+
+
+def _extract_media_from_single_tweet(tweet: object) -> list[dict]:
+    """Extrae fotos, miniaturas de vídeo/GIF, portada de artículo o imagen de card."""
+    found: list[dict] = []
+    seen: set[str] = set()
+
+    def add(url: str | None, is_video: bool = False) -> None:
+        if not _is_valid_image_url(url):
+            return
+        clean = url.strip()
+        if clean not in seen:
+            seen.add(clean)
+            found.append({"url": clean, "is_video": is_video})
+
+    for media in getattr(tweet, "media", None) or []:
+        media_url = getattr(media, "media_url", None)
+        if not media_url and isinstance(media, dict):
+            media_url = media.get("media_url_https") or media.get("media_url")
+        elif not media_url:
+            raw_data = getattr(media, "_data", None)
+            if isinstance(raw_data, dict):
+                media_url = raw_data.get("media_url_https")
+        media_type = (
+            media.get("type")
+            if isinstance(media, dict)
+            else getattr(media, "type", None)
+        )
+        add(media_url, is_video=media_type in ("video", "animated_gif"))
+
+    article = getattr(tweet, "article", None)
+    if article is not None:
+        add(getattr(article, "cover_image_url", None))
+
+    # Solo usar imagen de tarjeta de enlace si el tuit no trae foto/vídeo propio
+    if not found:
+        add(getattr(tweet, "thumbnail_url", None))
+        binding_values = getattr(tweet, "_binding_values", None)
+        if isinstance(binding_values, dict):
+            for key in CARD_IMAGE_KEYS:
+                val = binding_values.get(key)
+                if isinstance(val, dict):
+                    img_val = val.get("image_value")
+                    if isinstance(img_val, dict) and img_val.get("url"):
+                        add(img_val["url"])
+                        break
+
+    return found
+
+
+def extract_tweet_images(tweet: object) -> list[dict]:
+    """Obtiene imágenes del tuit original (resolviendo RT y citas)."""
+    results: list[dict] = []
+    seen: set[str] = set()
+
+    def extend(entries: list[dict]) -> None:
+        for entry in entries:
+            if entry["url"] not in seen:
+                seen.add(entry["url"])
+                results.append(entry)
+
+    retweeted = getattr(tweet, "retweeted_tweet", None)
+    primary = retweeted or tweet
+
+    extend(_extract_media_from_single_tweet(primary))
+    if retweeted is not None:
+        extend(_extract_media_from_single_tweet(tweet))
+
+    quoted = getattr(primary, "quote", None) or getattr(tweet, "quote", None)
+    if quoted is not None and len(results) < MAX_IMAGES_PER_ITEM:
+        extend(_extract_media_from_single_tweet(quoted))
+
+    return results[:MAX_IMAGES_PER_ITEM]
+
+
+def extract_rss_images(entry: ET.Element) -> list[dict]:
+    """Extrae imágenes destacadas de una entrada RSS (enclosure, media:* o <img>)."""
+    results: list[dict] = []
+    seen: set[str] = set()
+
+    def add(url: str | None) -> None:
+        if not _is_valid_image_url(url):
+            return
+        clean = html.unescape(url.strip())
+        if clean not in seen:
+            seen.add(clean)
+            results.append({"url": clean, "is_video": False})
+
+    for elem in entry.iter():
+        tag = elem.tag.split("}")[-1].lower()
+        if tag == "enclosure":
+            enc_type = (elem.attrib.get("type") or "").lower()
+            if enc_type.startswith("image/"):
+                add(elem.attrib.get("url"))
+        elif tag in ("content", "thumbnail"):
+            url = elem.attrib.get("url")
+            medium = (elem.attrib.get("medium") or "").lower()
+            mime = (elem.attrib.get("type") or "").lower()
+            if url and (
+                tag == "thumbnail"
+                or medium == "image"
+                or mime.startswith("image/")
+                or re.search(r"\.(jpe?g|png|webp|gif)(\?|$)", url, re.IGNORECASE)
+            ):
+                add(url)
+
+    if not results:
+        for elem in entry.iter():
+            tag = elem.tag.split("}")[-1].lower()
+            if tag in ("encoded", "description") and elem.text:
+                for match in re.findall(
+                    r'<img[^>]+src=["\']([^"\']+)["\']', elem.text, re.IGNORECASE
+                ):
+                    add(match)
+                    if len(results) >= 2:
+                        break
+            if results:
+                break
+
+    return results[:2]
+
+
+def _detect_image_subtype(data: bytes, content_type: str | None) -> str | None:
+    ct = (content_type or "").split(";")[0].strip().lower()
+    ct_map = {
+        "image/jpeg": "jpeg",
+        "image/jpg": "jpeg",
+        "image/png": "png",
+        "image/gif": "gif",
+        "image/webp": "webp",
+    }
+    if ct in ct_map:
+        return ct_map[ct]
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def fetch_image_bytes(url: str) -> tuple[bytes, str] | None:
+    """Descarga una imagen para incrustarla como CID en el correo."""
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Accept": "image/jpeg,image/png,image/webp,image/gif,*/*;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = resp.read(MAX_IMAGE_BYTES + 1)
+            if not data or len(data) > MAX_IMAGE_BYTES:
+                return None
+            subtype = _detect_image_subtype(data, resp.headers.get("Content-Type"))
+            if not subtype:
+                return None
+            return data, subtype
+    except Exception as exc:
+        print(f"[WARN] No se pudo descargar imagen {url}: {exc}")
+        return None
+
+
+def _normalize_image_entry(img: str | dict) -> dict:
+    if isinstance(img, dict):
+        return {"url": img.get("url", ""), "is_video": bool(img.get("is_video", False))}
+    return {"url": str(img), "is_video": False}
+
+
+def build_email_html(
+    items: list[dict], cid_map: dict[str, str] | None = None
+) -> str:
+    cid_map = cid_map or {}
     cards = []
     for item in items:
         source = html.escape(item["source"])
@@ -98,12 +303,25 @@ def build_email_html(items: list[dict]) -> str:
         link = html.escape(item["url"])
 
         media_html = ""
-        for img_url in item.get("images", [])[:4]:
-            safe_img = html.escape(img_url)
+        for raw_img in item.get("images", [])[:MAX_IMAGES_PER_ITEM]:
+            img = _normalize_image_entry(raw_img)
+            img_url = img["url"]
+            if not img_url:
+                continue
+            src = f"cid:{cid_map[img_url]}" if img_url in cid_map else html.escape(img_url)
+            video_note = (
+                '<div style="color:#6b7280;font-size:11px;margin-top:4px;">'
+                "🎬 Miniatura de vídeo/GIF · pulsa para verlo en X</div>"
+                if img["is_video"]
+                else ""
+            )
             media_html += (
                 f'<div style="margin-top:10px;">'
-                f'<img src="{safe_img}" alt="imagen" '
-                f'style="max-width:100%;border-radius:8px;border:1px solid #e5e7eb;" />'
+                f'<a href="{link}" style="text-decoration:none;display:block;">'
+                f'<img src="{src}" alt="imagen de la publicación" '
+                f'style="display:block;max-width:100%;height:auto;border-radius:8px;border:1px solid #e5e7eb;" />'
+                f"</a>"
+                f"{video_note}"
                 f"</div>"
             )
 
@@ -139,6 +357,71 @@ def build_email_html(items: list[dict]) -> str:
 </html>"""
 
 
+def build_email_message(
+    items: list[dict],
+    subject: str,
+    gmail_user: str,
+    email_to: str,
+    inline_images: bool = True,
+) -> MIMEMultipart:
+    cid_map: dict[str, str] = {}
+    attached_images: list[tuple[str, bytes, str]] = []
+
+    if inline_images:
+        idx = 0
+        for item in items:
+            for raw_img in item.get("images", [])[:MAX_IMAGES_PER_ITEM]:
+                if len(attached_images) >= MAX_INLINE_IMAGES_PER_EMAIL:
+                    break
+                img_url = _normalize_image_entry(raw_img)["url"]
+                if not img_url or img_url in cid_map:
+                    continue
+                fetched = fetch_image_bytes(img_url)
+                if fetched is None:
+                    continue
+                raw_bytes, subtype = fetched
+                cid = f"vcf_img_{idx}@monitor"
+                idx += 1
+                cid_map[img_url] = cid
+                attached_images.append((cid, raw_bytes, subtype))
+
+    html_body = build_email_html(items, cid_map=cid_map)
+    plain_lines = []
+    for item in items:
+        plain_lines.append(f"{item['source']} ({item['when']})")
+        if item.get("title"):
+            plain_lines.append(item["title"])
+        plain_lines.append(item["text"])
+        for raw_img in item.get("images", [])[:MAX_IMAGES_PER_ITEM]:
+            img_url = _normalize_image_entry(raw_img)["url"]
+            if img_url:
+                plain_lines.append(f"[Imagen] {img_url}")
+        plain_lines.append(item["url"])
+        plain_lines.append("-" * 40)
+    plain_body = "\n".join(plain_lines)
+
+    alt = MIMEMultipart("alternative")
+    alt.attach(MIMEText(plain_body, "plain", "utf-8"))
+    alt.attach(MIMEText(html_body, "html", "utf-8"))
+
+    if attached_images:
+        msg = MIMEMultipart("related")
+        msg.attach(alt)
+        for cid, raw_bytes, subtype in attached_images:
+            ext = "jpg" if subtype == "jpeg" else subtype
+            part = MIMEImage(raw_bytes, _subtype=subtype)
+            part.add_header("Content-ID", f"<{cid}>")
+            part.add_header("Content-Disposition", "inline", filename=f"{cid.split('@')[0]}.{ext}")
+            msg.attach(part)
+    else:
+        msg = alt
+
+    msg["Subject"] = subject
+    msg["From"] = f"Alerta VCF <{gmail_user}>"
+    msg["To"] = email_to
+    return msg
+
+
 def send_email(items: list[dict], dry_run: bool = False) -> None:
     if not items:
         return
@@ -153,20 +436,22 @@ def send_email(items: list[dict], dry_run: bool = False) -> None:
         sources = ", ".join(dict.fromkeys(i["source"] for i in items))
         subject = f"🦇 {len(items)} novedades de {sources}"
 
-    html_body = build_email_html(items)
-    plain_lines = []
-    for item in items:
-        plain_lines.append(f"{item['source']} ({item['when']})")
-        if item.get("title"):
-            plain_lines.append(item["title"])
-        plain_lines.append(item["text"])
-        plain_lines.append(item["url"])
-        plain_lines.append("-" * 40)
-    plain_body = "\n".join(plain_lines)
-
     if dry_run:
+        plain_lines = []
+        for item in items:
+            plain_lines.append(f"{item['source']} ({item['when']})")
+            if item.get("title"):
+                plain_lines.append(item["title"])
+            plain_lines.append(item["text"])
+            for raw_img in item.get("images", [])[:MAX_IMAGES_PER_ITEM]:
+                img = _normalize_image_entry(raw_img)
+                if img["url"]:
+                    tag = "[Vídeo/GIF]" if img["is_video"] else "[Imagen]"
+                    plain_lines.append(f"{tag} {img['url']}")
+            plain_lines.append(item["url"])
+            plain_lines.append("-" * 40)
         print(f"[DRY-RUN] Asunto: {subject}")
-        print(plain_body)
+        print("\n".join(plain_lines))
         return
 
     gmail_user = os.environ.get("GMAIL_USER", "").strip()
@@ -178,18 +463,20 @@ def send_email(items: list[dict], dry_run: bool = False) -> None:
             "Faltan GMAIL_USER o GMAIL_APP_PASSWORD en las variables de entorno / Secrets."
         )
 
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = f"Alerta VCF <{gmail_user}>"
-    msg["To"] = email_to
-    msg.attach(MIMEText(plain_body, "plain", "utf-8"))
-    msg.attach(MIMEText(html_body, "html", "utf-8"))
+    msg = build_email_message(
+        items=items,
+        subject=subject,
+        gmail_user=gmail_user,
+        email_to=email_to,
+        inline_images=True,
+    )
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
         smtp.login(gmail_user, gmail_pass)
         smtp.sendmail(gmail_user, [email_to], msg.as_string())
 
-    print(f"[OK] Correo enviado a {email_to}: {subject}")
+    total_imgs = sum(len(i.get("images", [])) for i in items)
+    print(f"[OK] Correo enviado a {email_to}: {subject} ({total_imgs} imagen(es))")
 
 
 def check_rss(state: dict, init_only: bool = False) -> list[dict]:
@@ -267,7 +554,7 @@ def check_rss(state: dict, init_only: bool = False) -> list[dict]:
                     "text": clean_summary or "Nueva noticia publicada en la web.",
                     "when": format_madrid_time(dt),
                     "url": (entry.findtext("link") or feed_url).strip(),
-                    "images": [],
+                    "images": extract_rss_images(entry),
                 }
             )
 
@@ -355,13 +642,7 @@ async def check_twitter(state: dict) -> list[dict]:
             if is_retweet and not INCLUDE_RETWEETS:
                 continue
 
-            images = []
-            for media in getattr(tweet, "media", None) or []:
-                media_url = getattr(media, "media_url", None) or getattr(
-                    media, "url", None
-                )
-                if media_url and media_url.startswith("http"):
-                    images.append(media_url)
+            images = extract_tweet_images(tweet)
 
             dt = parse_twitter_date(getattr(tweet, "created_at", None))
             prefix = "🔁 RT · " if is_retweet else ""

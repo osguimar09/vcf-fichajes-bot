@@ -1,20 +1,20 @@
-﻿{
-    "twitter":  {
-                    "Generaldepie_":  "2136790104765079855",
-                    "TribunaVCF":  "2136789266428489910"
-                },
-    "rss":  {
-                "Tribuna Deportiva (Web)":  [
-                                                "https://tribunadeportivavalencia.com/?p=13490",
-                                                "https://tribunadeportivavalencia.com/?p=13487",
-                                                "https://tribunadeportivavalencia.com/?p=13484",
-                                                "https://tribunadeportivavalencia.com/?p=13480",
-                                                "https://tribunadeportivavalencia.com/?p=13474",
-                                                "https://tribunadeportivavalencia.com/?p=13471",
-                                                "https://tribunadeportivavalencia.com/?p=13467",
-                                                "https://tribunadeportivavalencia.com/?p=13464",
-                                                "https://tribunadeportivavalencia.com/?p=13447",
-                                                "https://tribunadeportivavalencia.com/?p=13443"
-                                            ]
-            }
+{
+  "twitter": {
+    "Generaldepie_": "2136790104765079856",
+    "TribunaVCF": "2136789266428489910"
+  },
+  "rss": {
+    "Tribuna Deportiva (Web)": [
+      "https://tribunadeportivavalencia.com/?p=13490",
+      "https://tribunadeportivavalencia.com/?p=13487",
+      "https://tribunadeportivavalencia.com/?p=13484",
+      "https://tribunadeportivavalencia.com/?p=13480",
+      "https://tribunadeportivavalencia.com/?p=13474",
+      "https://tribunadeportivavalencia.com/?p=13471",
+      "https://tribunadeportivavalencia.com/?p=13467",
+      "https://tribunadeportivavalencia.com/?p=13464",
+      "https://tribunadeportivavalencia.com/?p=13447",
+      "https://tribunadeportivavalencia.com/?p=13443"
+    ]
+  }
 }

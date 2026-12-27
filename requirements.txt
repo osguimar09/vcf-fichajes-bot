@@ -1,1 +1,1 @@
-twikit>=2.3.0
+git+https://github.com/PawiX25/twifork.git

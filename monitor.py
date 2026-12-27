@@ -171,7 +171,7 @@ def send_email(items: list[dict], dry_run: bool = False) -> None:
 
     gmail_user = os.environ.get("GMAIL_USER", "").strip()
     gmail_pass = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
-    email_to = os.environ.get("EMAIL_TO", gmail_user).strip()
+    email_to = (os.environ.get("EMAIL_TO") or "").strip() or gmail_user
 
     if not gmail_user or not gmail_pass:
         raise RuntimeError(

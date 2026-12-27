@@ -1,0 +1,67 @@
+name: Monitor Valencia CF (Héctor Gómez y Tribuna)
+
+on:
+  schedule:
+    # Cada 20 minutos hasta el cierre del mercado (2 feb 2027 23:59 CET)
+    - cron: '*/20 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar fin de mercado (auto-apagado 3 feb 2027)
+        id: deadline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOW_UTC=$(date -u +%s)
+          # 2027-02-03 00:15 CET = 2027-02-02 23:15 UTC
+          END_UTC=$(date -u -d "2027-02-02 23:15:00" +%s)
+          if [ "$NOW_UTC" -ge "$END_UTC" ]; then
+            echo "Mercado cerrado. Desactivando workflow automáticamente..."
+            gh workflow disable monitor.yml --repo "${{ github.repository }}" || true
+            echo "expired=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "expired=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.deadline.outputs.expired != 'true'
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        if: steps.deadline.outputs.expired != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Instalar dependencias
+        if: steps.deadline.outputs.expired != 'true'
+        run: pip install -r requirements.txt
+
+      - name: Comprobar novedades y enviar correo
+        if: steps.deadline.outputs.expired != 'true'
+        env:
+          TWITTER_COOKIES: ${{ secrets.TWITTER_COOKIES }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          TWITTER_ACCOUNTS: "Generaldepie_,TribunaVCF"
+          INCLUDE_REPLIES: "false"
+          INCLUDE_RETWEETS: "true"
+        run: python monitor.py
+
+      - name: Guardar estado si cambió
+        if: steps.deadline.outputs.expired != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || git commit -m "chore: actualizar último estado visto [skip ci]"
+          git push

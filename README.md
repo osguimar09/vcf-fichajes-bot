@@ -1,6 +1,6 @@
 # Monitor Valencia CF (Héctor Gómez y Tribuna Deportiva)
 
-Bot 100 % gratuito ejecutado en **GitHub Actions** (no gasta horas de Render) que revisa cada 20 minutos:
+Bot 100 % gratuito ejecutado en **GitHub Actions** y disparado puntualmente cada 20 minutos desde **Google Cloud Scheduler** (`vcf-fichajes-monitor` en `europe-west1`, dentro del nivel gratuito y sin gastar horas de Render) que revisa:
 - **@Generaldepie_** (Héctor Gómez) en X
 - **@TribunaVCF** (Tribuna Deportiva) en X
 - **Tribuna Deportiva Web** (`tribunadeportivavalencia.com/feed/`) por RSS

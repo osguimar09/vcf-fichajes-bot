@@ -1,14 +1,17 @@
 name: Monitor Valencia CF (Héctor Gómez y Tribuna)
 
 on:
-  schedule:
-    # Cada 20 minutos en minutos valle (evita atascos en :00/:20/:40) hasta cierre de mercado
-    - cron: '7,27,47 * * * *'
+  # Disparado cada 20 min por Google Cloud Scheduler (job vcf-fichajes-monitor en europe-west1)
+  # porque el cron nativo de GitHub Actions retrasa o descarta ejecuciones frecuentes.
   workflow_dispatch:
 
 permissions:
   contents: write
   actions: write
+
+concurrency:
+  group: vcf-monitor
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -63,5 +66,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state.json
-          git diff --cached --quiet || git commit -m "chore: actualizar último estado visto"
-          git push
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: actualizar último estado visto"
+            git pull --rebase origin main
+            git push
+          fi

@@ -3,6 +3,7 @@
 Bot 100 % gratuito ejecutado en **GitHub Actions** y disparado puntualmente cada 20 minutos desde **Google Cloud Scheduler** (`vcf-fichajes-monitor` en `europe-west1`, dentro del nivel gratuito y sin gastar horas de Render) que revisa:
 - **@Generaldepie_** (Héctor Gómez) en X
 - **@TribunaVCF** (Tribuna Deportiva) en X
+- **@sanchis14** (Nacho Sanchís) en X
 - **Tribuna Deportiva Web** (`tribunadeportivavalencia.com/feed/`) por RSS
 
 Cuando detecta algo nuevo, envía un correo HTML a tu Gmail y guarda el último ID visto en `state.json`.

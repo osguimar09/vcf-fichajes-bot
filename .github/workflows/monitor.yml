@@ -55,7 +55,7 @@ jobs:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
-          TWITTER_ACCOUNTS: "Generaldepie_,TribunaVCF"
+          TWITTER_ACCOUNTS: "Generaldepie_,TribunaVCF,sanchis14"
           INCLUDE_REPLIES: "false"
           INCLUDE_RETWEETS: "true"
         run: python monitor.py

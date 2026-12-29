@@ -32,7 +32,7 @@ END_DATETIME = datetime(2027, 2, 3, 0, 15, tzinfo=MADRID_TZ)
 
 TWITTER_ACCOUNTS = [
     u.strip().lstrip("@")
-    for u in os.environ.get("TWITTER_ACCOUNTS", "Generaldepie_,TribunaVCF").split(",")
+    for u in os.environ.get("TWITTER_ACCOUNTS", "Generaldepie_,TribunaVCF,sanchis14").split(",")
     if u.strip()
 ]
 
